@@ -53,6 +53,26 @@ Además de los comandos, `messaging/OrderEventPublisher` publica cada cambio **u
 
 El evento lleva `eventId`, `occurredAt`, `traceId`, `correlationId`, `source`, el `actor` que hizo el cambio (id, nombre y roles, desde los headers `X-User-*` del BFF), `previousStatus` y la foto completa del pedido. Un evento sin colas enlazadas solo se registra en el log (no se reenvía a la DLQ de comandos).
 
+## Streaming (Kafka) — productor
+
+Complementa a RabbitMQ: además de los comandos y de `orders.events`, cada pedido creado o cambio de estado confirmado se publica en el tópico **`pedidos360.orders.events`** (`streaming/OrderStreamProducer`).
+
+| Aspecto | Implementación |
+|---|---|
+| Momento | `@TransactionalEventListener(AFTER_COMMIT)`: un pedido revertido nunca llega al tópico |
+| Key | id del pedido: todos sus eventos van a la misma partición y mantienen el orden |
+| Valor | `OrderStreamEvent` (DTO con `schemaVersion`, `eventId`, `type`, `occurredAt`, actor y foto del pedido) serializado con `JacksonJsonSerializer`, sin headers de tipo Java |
+| Headers | `eventType`, `eventId`, `traceId`, `source` |
+| Garantías | `acks=all`, `enable.idempotence=true`, `retries=10`, `delivery.timeout.ms=30000`, compresión `lz4` |
+| Falla | Envío asíncrono: el resultado (partición/offset o error) queda en el log. Con los brokers caídos `send()` falla en 3 s (`max.block.ms`) y el pedido no se revierte |
+| Tópico | `KafkaTopicConfig` lo declara con `TopicBuilder`: 3 particiones, RF 3, `cleanup.policy=delete`, retención 7 días / 1 GiB, `min.insync.replicas=2` (`pedidos360.kafka.topics.orders-events` en application.yml) |
+
+| Variable | Por defecto |
+|---|---|
+| `KAFKA_ENABLED` | `true` (`false`: el servicio funciona sin Kafka) |
+| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092,localhost:9093,localhost:9094` (en Docker: `kafka1:29092,kafka2:29092,kafka3:29092`) |
+| `KAFKA_TOPIC_REPLICAS` | `3` |
+
 ## Base de datos
 
 MySQL (Amazon RDS en AWS, Docker en local). Schema `pedidos360_orders`, tablas `orders` y `order_items` creadas por JPA.

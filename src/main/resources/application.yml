@@ -24,6 +24,28 @@ spring:
     publisher-returns: true
     template:
       mandatory: true
+  # Cliente Kafka (productor). Local con IDE: los 3 brokers publicados en el host. En Docker: kafka1..3:29092
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092,localhost:9093,localhost:9094}
+    client-id: ${spring.application.name}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+      acks: all                       # confirma el líder y todas las réplicas en sincronía (min.insync.replicas=2)
+      retries: 10
+      compression-type: lz4
+      batch-size: 16384
+      properties:
+        enable.idempotence: true      # reintentos sin duplicados ni desorden dentro de la partición
+        max.in.flight.requests.per.connection: 5
+        linger.ms: 5                  # agrupa envíos cercanos en un mismo batch
+        request.timeout.ms: 10000
+        delivery.timeout.ms: 30000    # tiempo total para confirmar un envío, incluidos los reintentos
+        max.block.ms: 3000            # sin brokers, send() falla en 3 s en vez de bloquear la petición HTTP
+        spring.json.add.type.headers: false   # el contrato es el JSON, no la clase Java del productor
+    admin:
+      auto-create: ${KAFKA_ENABLED:true}      # crea el tópico declarado en KafkaTopicConfig si no existe
+      fail-fast: false
 
 # Única fuente de nombres de RabbitMQ del microservicio: exchanges, colas, DLQ y routing keys.
 # Deben coincidir con los de ms-pedidos360-notify (la declaración en ambos lados es idempotente).
@@ -52,6 +74,20 @@ pedidos360:
       exchange: orders.events       # topic
       created-key: order.created
       status-changed-key: order.status-changed
+  # Streaming (Kafka): complementa a RabbitMQ con el historial reproducible de eventos de pedidos
+  kafka:
+    # false: el sistema funciona sin Kafka (no se publica en el tópico)
+    enabled: ${KAFKA_ENABLED:true}
+    topics:
+      orders-events:
+        name: pedidos360.orders.events
+        partitions: 3                           # paralelismo máximo de cada consumer group
+        replicas: ${KAFKA_TOPIC_REPLICAS:3}     # una copia por broker
+        configs:
+          "[cleanup.policy]": delete            # historial de eventos: se borra por antigüedad, no se compacta
+          "[retention.ms]": "604800000"         # 7 días disponibles para replay
+          "[retention.bytes]": "1073741824"     # tope de 1 GiB por partición
+          "[min.insync.replicas]": ${KAFKA_TOPIC_MIN_ISR:2}   # con acks=all, tolera la caída de un broker
 
 services:
   catalog-url: ${CATALOG_URL:http://localhost:8082}
